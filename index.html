@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <title>船舶数字孪生 - 立体波浪 + 透明深水</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: 'Microsoft YaHei', sans-serif; }
+        #info {
+            position: absolute; top: 20px; left: 20px;
+            color: white; background: rgba(0,0,0,0.5);
+            padding: 8px 16px; border-radius: 20px;
+            pointer-events: none; z-index: 100;
+        }
+        #instruction {
+            position: absolute; bottom: 20px; left: 20px;
+            color: rgba(255,255,255,0.9); background: rgba(0,0,0,0.4);
+            padding: 8px 16px; border-radius: 20px;
+            font-size: 14px; pointer-events: none; z-index: 100;
+        }
+        #controls-hint {
+            position: absolute; bottom: 20px; right: 20px;
+            color: rgba(255,255,255,0.8); background: rgba(0,0,0,0.4);
+            padding: 8px 16px; border-radius: 20px;
+            font-size: 14px; pointer-events: none; z-index: 100;
+        }
+    </style>
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.128.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.128.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+    <div id="info">🚢 船舶数字孪生场景 | 立体波浪 | 透明深水 | 深吃水</div>
+    <div id="instruction">🖱️ 鼠标拖动旋转视角 | 滚轮缩放 | 右键平移</div>
+    <div id="controls-hint">⌨️ W/S 前进/后退 | A/D 左右转 | 自动倾斜+波浪</div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+        import { Sky } from 'three/addons/objects/Sky.js';
+        import { Water } from 'three/addons/objects/Water.js';
+
+        // --- 键盘控制 ---
+        const keyState = { w: false, a: false, s: false, d: false };
+        window.addEventListener('keydown', (e) => {
+            switch(e.code) {
+                case 'KeyW': keyState.w = true; e.preventDefault(); break;
+                case 'KeyA': keyState.a = true; e.preventDefault(); break;
+                case 'KeyS': keyState.s = true; e.preventDefault(); break;
+                case 'KeyD': keyState.d = true; e.preventDefault(); break;
+            }
+        });
+        window.addEventListener('keyup', (e) => {
+            switch(e.code) {
+                case 'KeyW': keyState.w = false; e.preventDefault(); break;
+                case 'KeyA': keyState.a = false; e.preventDefault(); break;
+                case 'KeyS': keyState.s = false; e.preventDefault(); break;
+                case 'KeyD': keyState.d = false; e.preventDefault(); break;
+            }
+        });
+
+        // --- 初始化 ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB);
+        
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(8, 5, 12);
+        camera.lookAt(0, -0.2, 0);
+        
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.2;
+        document.body.appendChild(renderer.domElement);
+
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.05;
+        controls.target.set(0, -0.2, 0);
+        controls.maxPolarAngle = Math.PI / 2.3;
+
+        // --- 光照（加强水下）---
+        scene.add(new THREE.AmbientLight(0x406080, 1.0));
+        const sunLight = new THREE.DirectionalLight(0xfff5d1, 1.2);
+        sunLight.position.set(30, 40, 20);
+        sunLight.castShadow = true;
+        sunLight.receiveShadow = true;
+        sunLight.shadow.mapSize.width = 1024;
+        sunLight.shadow.mapSize.height = 1024;
+        const d = 30;
+        sunLight.shadow.camera.left = -d;
+        sunLight.shadow.camera.right = d;
+        sunLight.shadow.camera.top = d;
+        sunLight.shadow.camera.bottom = -d;
+        sunLight.shadow.camera.near = 1;
+        sunLight.shadow.camera.far = 60;
+        scene.add(sunLight);
+        
+        const fillLight = new THREE.PointLight(0x88aaff, 0.8);
+        fillLight.position.set(-10, 8, 20);
+        scene.add(fillLight);
+        
+        const underLight = new THREE.PointLight(0x336699, 0.7);
+        underLight.position.set(0, -3, 5);
+        scene.add(underLight);
+
+        // --- 天空 ---
+        const sky = new Sky();
+        sky.scale.setScalar(450);
+        scene.add(sky);
+        const skyUniforms = sky.material.uniforms;
+        skyUniforms['turbidity'].value = 10;
+        skyUniforms['rayleigh'].value = 2;
+        skyUniforms['mieCoefficient'].value = 0.005;
+        skyUniforms['mieDirectionalG'].value = 0.8;
+        skyUniforms['sunPosition'].value.set(1, 0.6, 1);
+
+        // --- 立体波浪水面（Water插件）+ 强制透明 ---
+        const waterGeometry = new THREE.CircleGeometry(120, 64);
+        
+        const normalMap = new THREE.TextureLoader().load('https://threejs.org/examples/textures/water/Water_1_M_Normal.jpg');
+        normalMap.wrapS = THREE.RepeatWrapping;
+        normalMap.wrapT = THREE.RepeatWrapping;
+        
+        const water = new Water(
+            waterGeometry,
+            {
+                textureWidth: 512,
+                textureHeight: 512,
+                waterNormals: normalMap,
+                sunDirection: new THREE.Vector3(0.8, 0.6, 0.0).normalize(),
+                sunColor: 0xffffff,
+                waterColor: 0x1a4a6b,
+                distortionScale: 8.0,
+                fog: false,
+                reflectivity: 0.3,
+                transparent: true,
+                opacity: 0.55
+            }
+        );
+        
+        water.rotation.x = -Math.PI / 2;
+        water.position.y = 0.0;
+        water.receiveShadow = true;
+        water.renderOrder = 2;
+        water.material.blending = THREE.NormalBlending;
+        water.material.depthWrite = false;
+        water.material.side = THREE.DoubleSide;
+        scene.add(water);
+
+        // --- 加载船模（材质优化）---
+        const loader = new GLTFLoader();
+        loader.load(
+            'boat.glb',
+            (gltf) => {
+                const boat = gltf.scene;
+                boat.scale.set(0.0025, 0.0025, 0.0025);
+                boat.position.set(0, 0, 0);
+                boat.rotation.y = 0.8;
+                
+                boat.traverse(child => {
+                    if (child.isMesh) {
+                        child.castShadow = true;
+                        child.receiveShadow = true;
+                        if (child.material) {
+                            child.material.transparent = false;
+                            child.material.side = THREE.DoubleSide;
+                            child.material.depthWrite = true;
+                            child.material.renderOrder = 1;
+                            if (Array.isArray(child.material)) {
+                                child.material.forEach(mat => mat.emissive = new THREE.Color(0x224466));
+                            } else {
+                                child.material.emissive = new THREE.Color(0x224466);
+                            }
+                        }
+                    }
+                });
+                scene.add(boat);
+                window.boatModel = boat;
+                console.log('✅ 船模加载成功，立体波浪水面，透明度已强制开启');
+            },
+            (xhr) => console.log(`加载进度: ${(xhr.loaded / xhr.total * 100).toFixed(0)}%`),
+            (err) => console.error('❌ 加载失败:', err)
+        );
+
+        // --- 码头 ---
+        function createPier() {
+            const group = new THREE.Group();
+            const woodMat = new THREE.MeshStandardMaterial({ color: 0x8B5E3C, roughness: 0.8 });
+            const platform = new THREE.Mesh(new THREE.BoxGeometry(3, 0.1, 2), woodMat);
+            platform.position.y = 0.15;
+            platform.castShadow = true;
+            platform.receiveShadow = true;
+            group.add(platform);
+            const pillarMat = new THREE.MeshStandardMaterial({ color: 0x654321 });
+            [[-1,0,-0.8],[1,0,-0.8],[-1,0,0.8],[1,0,0.8]].forEach(p => {
+                const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.5), pillarMat);
+                pillar.position.set(p[0], 0.25, p[1]);
+                pillar.castShadow = true;
+                pillar.receiveShadow = true;
+                group.add(pillar);
+            });
+            return group;
+        }
+
+        // --- 灯塔 ---
+        function createLighthouse() {
+            const group = new THREE.Group();
+            const body = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 1.2, 4), new THREE.MeshStandardMaterial({ color: 0xE8E8E8 }));
+            body.position.y = 2;
+            body.castShadow = true; body.receiveShadow = true;
+            group.add(body);
+            
+            const stripe = new THREE.Mesh(new THREE.CylinderGeometry(0.85,0.85,0.5), new THREE.MeshStandardMaterial({ color: 0xCC3333 }));
+            stripe.position.y = 3;
+            stripe.castShadow = true; stripe.receiveShadow = true;
+            group.add(stripe);
+            const stripe2 = stripe.clone();
+            stripe2.position.y = 1.2;
+            group.add(stripe2);
+            
+            const top = new THREE.Mesh(new THREE.CylinderGeometry(0.7,0.7,0.5), new THREE.MeshStandardMaterial({ color: 0x333333 }));
+            top.position.y = 4;
+            top.castShadow = true; top.receiveShadow = true;
+            group.add(top);
+            
+            const light = new THREE.Mesh(new THREE.SphereGeometry(0.3), new THREE.MeshStandardMaterial({ color: 0xFFD700, emissive: 0xFFAA00, emissiveIntensity: 0.8 }));
+            light.position.y = 4.3;
+            light.castShadow = true;
+            group.add(light);
+            
+            const pLight = new THREE.PointLight(0xFFAA33, 1, 15);
+            pLight.position.y = 4.3;
+            group.add(pLight);
+            return group;
+        }
+
+        const pier = createPier();
+        pier.position.set(5, 0, 3);
+        pier.rotation.y = -0.3;
+        scene.add(pier);
+        
+        const lighthouse = createLighthouse();
+        lighthouse.position.set(-6, 0.2, -5);
+        lighthouse.scale.set(0.6, 0.6, 0.6);
+        scene.add(lighthouse);
+        
+        // 小岛
+        const island = new THREE.Mesh(new THREE.ConeGeometry(3, 1.5, 8), new THREE.MeshStandardMaterial({ color: 0x5a7a5a, transparent: true, opacity: 0.6 }));
+        island.position.set(-8, 1.5, -8);
+        scene.add(island);
+        
+        // 浮标
+        const buoyMat = new THREE.MeshStandardMaterial({ color: 0xFF6600 });
+        for (let i = 0; i < 4; i++) {
+            const buoy = new THREE.Mesh(new THREE.SphereGeometry(0.25), buoyMat);
+            const angle = (i / 4) * Math.PI * 2;
+            buoy.position.set(Math.cos(angle)*6, 0.15, Math.sin(angle)*6);
+            buoy.castShadow = true;
+            buoy.receiveShadow = true;
+            scene.add(buoy);
+        }
+
+        // --- 雾效（线性，近处无雾）---
+        scene.fog = new THREE.Fog(0x87CEEB, 30, 120);
+
+        // --- 动画循环 ---
+        const clock = new THREE.Clock();
+        
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            const delta = clock.getDelta();
+            const elapsedTime = performance.now() * 0.001;
+            
+            // 更新立体水面时间（产生波浪动画）
+            if (water.material.uniforms) {
+                water.material.uniforms['time'].value += delta * 1.5;
+            }
+            
+            if (window.boatModel) {
+                const boat = window.boatModel;
+                const moveSpeed = 0.015;
+                const rotSpeed = 0.01;
+                
+                if (keyState.w) {
+                    boat.position.x += Math.sin(boat.rotation.y) * moveSpeed;
+                    boat.position.z += Math.cos(boat.rotation.y) * moveSpeed;
+                }
+                if (keyState.s) {
+                    boat.position.x -= Math.sin(boat.rotation.y) * moveSpeed * 0.6;
+                    boat.position.z -= Math.cos(boat.rotation.y) * moveSpeed * 0.6;
+                }
+                
+                let turning = 0;
+                if (keyState.a) { boat.rotation.y += rotSpeed; turning = -1; }
+                if (keyState.d) { boat.rotation.y -= rotSpeed; turning = 1; }
+                
+                let targetRoll = 0;
+                if (turning === -1) targetRoll = 0.15;
+                else if (turning === 1) targetRoll = -0.15;
+                
+                let targetPitch = 0;
+                if (keyState.w) targetPitch = 0.03;
+                else if (keyState.s) targetPitch = -0.02;
+                
+                boat.rotation.z += (targetRoll - boat.rotation.z) * 0.06;
+                boat.rotation.x += (targetPitch - boat.rotation.x) * 0.04;
+                if (turning === 0) boat.rotation.z *= 0.95;
+                if (!keyState.w && !keyState.s) boat.rotation.x *= 0.95;
+                
+                const wave1 = Math.sin(elapsedTime * 1.8) * 0.008;
+                const wave2 = Math.cos(elapsedTime * 2.3) * 0.005;
+                const wave3 = Math.sin(elapsedTime * 0.7) * 0.003;
+                
+                boat.position.y = -0.18 + wave1 + wave2 + wave3;
+                
+                boat.rotation.z += Math.sin(elapsedTime * 1.2) * 0.005;
+                boat.rotation.x += Math.cos(elapsedTime * 1.5) * 0.003;
+            }
+            
+            controls.update();
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
